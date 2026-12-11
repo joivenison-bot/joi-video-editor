@@ -1,0 +1,8 @@
+# Joi Video Editor - Python deps (Python 3.10+)
+faster-whisper>=1.1,<2        # speech-to-text with word timestamps (CTranslate2, int8 CPU)
+numpy>=1.24
+pillow>=10                    # text measuring for caption layout
+opencv-python-headless>=4.8,<5   # face detection (Haar cascade; removed in OpenCV 5)
+requests>=2.31                # ghl_upload.py
+tzdata                        # America/New_York for schedule times
+imageio-ffmpeg>=0.5           # fallback static ffmpeg (with libass) if apt ffmpeg is missing

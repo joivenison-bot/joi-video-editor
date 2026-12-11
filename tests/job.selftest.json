@@ -1,0 +1,8 @@
+{
+  "videoId": "selftest",
+  "template": "T1",
+  "hookText": "SELF TEST: CAPTIONS WORK✅",
+  "script": "This is a quick self test of the editor. Money, bank, business and credit all get their icons. Never skip the test.",
+  "scriptBeats": [],
+  "postMode": "draft"
+}

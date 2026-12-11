@@ -1,0 +1,19 @@
+{
+  "videoId": "test-e4",
+  "status": "queued",
+  "template": "T1",
+  "scriptTitle": "I did you a disservice",
+  "hookText": "I DID YOU A DISSERVICE🚫🚫",
+  "scriptBeats": [
+    {"say": "Even me just being honest with myself, I've done a lot of people a disservice by teaching them how to turn one idea into only an ebook.", "onScreen": "ONE IDEA = ONLY AN EBOOK?"},
+    {"say": "I never came back and told y'all how to build that webinar layer.", "onScreen": "NUMBER 01 — WEBINAR LAYER"},
+    {"say": "I never told y'all how to build a school community.", "onScreen": "NUMBER 02 — COMMUNITY"},
+    {"say": "And I never told y'all how to do high ticket offers, all within that same idea.", "onScreen": "NUMBER 03 — HIGH TICKET OFFERS"}
+  ],
+  "caption": "One idea can be a whole ecosystem‼️ Comment \"BANK\"⤵️⤵️",
+  "hashtags": [],
+  "keyword": "BANK",
+  "postTimeET": "2026-12-14T09:00",
+  "postMode": "draft",
+  "platforms": ["instagram"]
+}
