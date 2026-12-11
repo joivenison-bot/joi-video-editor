@@ -9,7 +9,7 @@ SUDO=""; [ "$(id -u)" != "0" ] && command -v sudo >/dev/null && SUDO="sudo -n"
 
 # 1. ffmpeg + fontconfig (apt). If apt is not possible, pip's imageio-ffmpeg binary is used instead.
 if command -v apt-get >/dev/null; then
-  if $SUDO apt-get update -qq && $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg fontconfig >/dev/null; then
+  if $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg fontconfig >/dev/null; then
     ok "apt ffmpeg $(ffmpeg -version | head -1 | cut -d' ' -f3)"
   else
     err "apt-get install ffmpeg failed - will fall back to the imageio-ffmpeg binary from pip"
