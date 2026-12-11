@@ -48,7 +48,11 @@ or objects `{say, onScreen}`), `script` (optional full text), `counter` (optiona
 `hookStyle` (optional A/B/C override), `language` (default en). For ghl_upload.py: `caption`, `hashtags`, `postTimeET`
 (`2026-12-14T09:00`, America/New_York), `postMode` (draft | scheduled), `platforms` (["instagram"]), `videoId`,
 `ghlUserId` (optional).
-Chips appear only for beats whose on-screen text is numbered (`NUMBER 01 — LABEL`, `01 — LABEL`), or, without
+Chips appear only where a point is confidently found in the speech (key words of the beat's `say` text, fuzzy-matched;
+≥ 55 % weighted coverage, ≥ 2 key words, incl. one word unique to that point). Unmatched points get no chip; if fewer
+than 2 match there are no chips and no "3 THINGS" slate. The decision is in result.json: `chips_matched`,
+`chips_skipped` (with reason + score), `chips_decision`.
+Chips are only considered for beats whose on-screen text is numbered (`NUMBER 01 — LABEL`, `01 — LABEL`), or, without
 numbers, for beats 2..n (not the CTA) when there are 2–5 of them.
 
 ## result.json (read this after every run)

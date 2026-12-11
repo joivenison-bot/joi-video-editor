@@ -98,6 +98,13 @@ def main(argv=None) -> int:
             gfx = graphics.build(job, plan["words"], plan["out_duration"], template, work / "graphics.ass")
             overlays = gfx.pop("overlays")
             result["graphics"] = gfx
+            result["chips_matched"] = gfx["chips_matched"]
+            result["chips_skipped"] = gfx["chips_skipped"]
+            result["chips_decision"] = gfx["chips_decision"]
+            if gfx["chips_skipped"]:
+                log.note(f"chips: {gfx['chips_decision']}; skipped "
+                         + ", ".join(f"{c['n']:02d} {c['label']} ({c['reason']}, score {c['score']})"
+                                     for c in gfx["chips_skipped"]))
             log(f"hook style {gfx['hook_style']}, {gfx['caption_groups']} caption groups, "
                 f"{len(gfx['chips'])} chips, {gfx['stamps']} stamps, {len(gfx['emoji'])} emoji pops")
 

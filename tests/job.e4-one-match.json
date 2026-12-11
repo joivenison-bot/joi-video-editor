@@ -1,0 +1,12 @@
+{
+  "videoId": "test-e4-one-match",
+  "template": "T1",
+  "hookText": "I DID YOU A DISSERVICE🚫🚫",
+  "scriptBeats": [
+    {"say": "Even me just being honest with myself.", "onScreen": "BE HONEST"},
+    {"say": "I never told y'all how to build a school community.", "onScreen": "NUMBER 01 — COMMUNITY"},
+    {"say": "Keep a positive ending daily balance in your business bank account.", "onScreen": "NUMBER 02 — POSITIVE BALANCE"},
+    {"say": "Separate personal spending from business spending on your statements.", "onScreen": "NUMBER 03 — NO PERSONAL SPENDING"}
+  ],
+  "postMode": "draft"
+}

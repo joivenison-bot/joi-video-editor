@@ -1,0 +1,12 @@
+{
+  "videoId": "test-vertical-beats",
+  "template": "T1",
+  "hookText": "STOP DOING THIS IN YOUR BUSINESS⚠️",
+  "scriptBeats": [
+    {"say": "I'm not the friend that you're going to talk to every single day of your life.", "onScreen": "NOT THAT FRIEND"},
+    {"say": "I got kids in Uganda that I take care of. I'm a very busy person.", "onScreen": "NUMBER 01 — I'M BUSY"},
+    {"say": "I can't be on the phone with no girls all day.", "onScreen": "NUMBER 02 — NO PHONE ALL DAY"},
+    {"say": "You might see me a couple times a year. I'm still your friend.", "onScreen": "NUMBER 03 — STILL YOUR FRIEND"}
+  ],
+  "postMode": "draft"
+}

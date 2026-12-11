@@ -577,33 +577,75 @@ def chips_from_beats(beats: list[dict]) -> list[dict]:
     return numbered[:5]
 
 
+CHIP_MIN_COVERAGE = 0.55   # weighted share of the beat's key words found in the speech window
+CHIP_MIN_HITS = 2          # at least this many key words must be heard
+
+
+def _key_words(say: str) -> list[str]:
+    return list(dict.fromkeys(t for t in (norm(x) for x in say.split()) if len(t) >= 3 and t not in STOP))
+
+
+def _same_word(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    if min(len(a), len(b)) >= 3 and (a.startswith(b) or b.startswith(a)) and abs(len(a) - len(b)) <= 2:
+        return True  # llc / llcs, fund / funds
+    if min(len(a), len(b)) >= 4:
+        from difflib import SequenceMatcher
+        return SequenceMatcher(None, a, b).ratio() >= 0.8  # whisper spelling slips
+    return False
+
+
 def match_beats(chips, beats, words, out_duration):
+    """Find where each chip's beat is spoken. Only confident matches get a chip.
+    Returns (matched_chips, skipped) - skipped items carry the reason and score for result.json."""
     toks = [norm(w["w"]) for w in words]
-    total_words = sum(len(b["say"].split()) for b in beats) or 1
-    ptr = 0
+    keys = {c["beat"]: _key_words(beats[c["beat"]]["say"]) for c in chips}
+    matched, skipped, ptr = [], [], 0
     for c in chips:
-        bt = [norm(x) for x in beats[c["beat"]]["say"].split()][:8]
-        bt = [x for x in bt if x]
-        best, bj = 0, None
+        kw = keys[c["beat"]]
+        others = set().union(*[set(v) for b, v in keys.items() if b != c["beat"]]) if len(keys) > 1 else set()
+        weight = {k: (2 if k not in others else 1) for k in kw}
+        distinct = [k for k in kw if weight[k] == 2]
+        info = {"n": c["n"], "label": c["label"]}
+        if len(kw) < CHIP_MIN_HITS:
+            skipped.append({**info, "reason": "script beat has too few key words to match", "score": 0.0})
+            continue
+        win_len = min(30, max(8, len(beats[c["beat"]]["say"].split()) + 4))
+        total_w = sum(weight.values())
+        best = None  # (coverage, -span, -start, start, hits, distinct hits)
         for j in range(ptr, len(toks)):
-            win = toks[j:j + 9]
-            sc = sum(1 for x in dict.fromkeys(bt[:6]) if x not in STOP and x in win)
-            sc += 2 if bt and toks[j] == bt[0] else 0
-            sc += 1 if len(bt) > 1 and j + 1 < len(toks) and toks[j + 1] == bt[1] else 0
-            if sc > best:
-                best, bj = sc, j
-        if bj is not None and best >= 3:
-            c["start"] = words[bj]["s"]
-            c["matched"] = True
+            win = toks[j:j + win_len]
+            pos = {k: [i for i, t in enumerate(win) if _same_word(k, t)] for k in kw}
+            found = [k for k in kw if pos[k]]
+            if not found:
+                continue
+            cov = sum(weight[k] for k in found) / total_w
+            # smallest stretch of speech holding one of each found key word -> where the beat really is
+            span = (len(win) + 1, 0)
+            for a in sorted({i for k in found for i in pos[k]}):
+                ends = [min((i for i in pos[k] if i >= a), default=None) for k in found]
+                if None not in ends and max(ends) - a < span[0]:
+                    span = (max(ends) - a, a)
+            if span[0] > len(win):
+                continue
+            cand = (round(cov, 6), -span[0], -(j + span[1]), j + span[1], len(found),
+                    sum(1 for k in found if k in distinct))
+            if best is None or cand[:3] > best[:3]:
+                best = cand
+        cov, bj, hits, dhits = (best[0], best[3], best[4], best[5]) if best else (0.0, None, 0, 0)
+        ok = bj is not None and cov >= CHIP_MIN_COVERAGE and hits >= CHIP_MIN_HITS and (dhits >= 1 or not distinct)
+        if ok:
+            matched.append({**c, "start": words[bj]["s"], "matched": True, "score": round(cov, 2)})
             ptr = bj + 1
-        else:  # estimate from the beat's share of the script
-            before = sum(len(b["say"].split()) for b in beats[:c["beat"]])
-            c["start"] = out_duration * before / total_words
-            c["matched"] = False
-    chips.sort(key=lambda c: c["start"])
-    for i, c in enumerate(chips):
-        c["end"] = chips[i + 1]["start"] if i + 1 < len(chips) else out_duration
-    return chips
+        else:
+            why = ("no confident match in the speech" if bj is None or cov < CHIP_MIN_COVERAGE or hits < CHIP_MIN_HITS
+                   else "only words shared with other points were heard")
+            skipped.append({**info, "reason": why, "score": round(cov, 2)})
+    matched.sort(key=lambda c: c["start"])
+    for i, c in enumerate(matched):
+        c["end"] = matched[i + 1]["start"] if i + 1 < len(matched) else out_duration
+    return matched, skipped
 
 
 def chip_graphics(ass: Ass, chips, total: int, min_start: float):
@@ -778,24 +820,39 @@ def build(job: dict, words: list[dict], out_duration: float, template: str, ass_
     else:
         geoms = t1_captions(ass, words, out_duration, avoid)
 
-    chips = []
+    chips, skipped, decision = [], [], "no numbered points in the script"
     stamps = []
     if t.startswith("T1"):
         beats = parse_beats(job)
-        chips = chips_from_beats(beats)
-        if chips and words:
-            chips = match_beats(chips, beats, words, out_duration)
-            chip_graphics(ass, chips, len(chips), min_start=hook_end if not job.get("counter") else hook_end)
-            first = chips[0]["start"]
-            s = max(hook_end + 0.1, first - 1.7)
-            e = first + 0.2
-            if e - s >= 0.9 and len(chips) >= 2:
-                list_slate(ass, len(chips), s, e)
+        planned = chips_from_beats(beats)
+        if planned and not words:
+            skipped = [{"n": c["n"], "label": c["label"], "reason": "no transcript", "score": 0.0} for c in planned]
+            decision = "no chips: no transcript to match against"
+        elif planned:
+            chips, skipped = match_beats(planned, beats, words, out_duration)
+            if len(chips) < 2:
+                n_ok = len(chips)
+                skipped += [{"n": c["n"], "label": c["label"], "reason": "fewer than 2 points matched",
+                             "score": c["score"]} for c in chips]
+                skipped.sort(key=lambda c: c["n"])
+                chips = []
+                decision = f"no chips/slate: only {n_ok} of {len(planned)} points matched the speech"
+            else:
+                decision = f"{len(chips)} of {len(planned)} chips shown (matched in the speech)"
+                # dots + slate keep the script's point count; unmatched points just get no chip
+                chip_graphics(ass, chips, len(planned), min_start=hook_end)
+                first = chips[0]["start"]
+                s = max(hook_end + 0.1, first - 1.7)
+                e = first + 0.2
+                if e - s >= 0.9:
+                    list_slate(ass, len(planned), s, e)
         stamps = stamp_graphics(ass, words, hook_end, out_duration)
     pops = emoji_pops(geoms, stamps, hook_end, out_duration)
     overlays.extend(pops)
     ass_path.write_text(ass.render(), encoding="utf-8")
     return {"hook_style": style, "hook_end": hook_end, "caption_groups": len(geoms),
-            "chips": [{k: c[k] for k in ("n", "label", "start", "matched") if k in c} for c in chips],
+            "chips": [{k: c[k] for k in ("n", "label", "start", "score") if k in c} for c in chips],
+            "chips_matched": [{k: c[k] for k in ("n", "label", "start", "score") if k in c} for c in chips],
+            "chips_skipped": skipped, "chips_decision": decision,
             "stamps": len(stamps), "emoji": [{"word": p["word"], "png": Path(p["png"]).name, "t": p["start"]}
                                              for p in pops], "overlays": overlays}

@@ -1,0 +1,12 @@
+{
+  "videoId": "test-e4-unrelated",
+  "template": "T1",
+  "hookText": "WHY YOU KEEP GETTING DENIED FUNDING🚫🚫",
+  "scriptBeats": [
+    {"say": "Your business makes six figures but banks keep saying no.", "onScreen": "DENIED?"},
+    {"say": "Use the same address on your LLC, your EIN and your website.", "onScreen": "NUMBER 01 — CONSISTENT ADDRESS"},
+    {"say": "Keep a positive ending daily balance in your business bank account.", "onScreen": "NUMBER 02 — POSITIVE BALANCE"},
+    {"say": "Separate personal spending from business spending on your statements.", "onScreen": "NUMBER 03 — NO PERSONAL SPENDING"}
+  ],
+  "postMode": "draft"
+}
