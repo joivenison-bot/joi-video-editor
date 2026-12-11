@@ -131,7 +131,7 @@ def measure_lufs(path) -> float | None:
 
 # ------------------------------------------------------------------ video
 def render_video(src, info, plan: dict, framing: dict, ass_path: Path, overlays: list, audio: Path,
-                 out_path: Path, workdir: Path, log: Log, crf=20, preset=None):
+                 out_path: Path, workdir: Path, log: Log, crf=20, preset=None, broll: list | None = None):
     preset = preset or os.environ.get("X264_PRESET", "medium")
     segs = plan["segments"]
     shots = plan["shots"]
@@ -153,11 +153,23 @@ def render_video(src, info, plan: dict, framing: dict, ass_path: Path, overlays:
         g.append(f"[base]split=2[b1][b2];[b2]scale={zw}:{zh}:flags=bicubic,crop={W}:{H}:{zx}:{zy}[bz];"
                  f"[b1][bz]overlay=0:0:enable='{_between_sum(zoom_iv)}'[zv]")
         last = "zv"
+    inputs = ["-i", src, "-i", audio]
+    # optional b-roll: full-screen clips under the captions/graphics, 0.2 s fade in/out
+    for k, b in enumerate(broll or []):
+        idx = 2 + k
+        d = max(0.4, b["end"] - b["start"])
+        inputs += ["-t", f"{d + 0.05:.3f}", "-i", b["path"]]
+        g.append(f"[{idx}:v]fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,"
+                 f"format=rgba,fade=t=in:st=0:d=0.2:alpha=1,fade=t=out:st={max(0, d - 0.2):.3f}:d=0.2:alpha=1,"
+                 f"setpts=PTS-STARTPTS+{b['start']:.3f}/TB[br{k}]")
+        g.append(f"[{last}][br{k}]overlay=0:0:eof_action=pass:enable='between(t,{b['start']:.3f},{b['end']:.3f})'"
+                 f"[bv{k}]")
+        last = f"bv{k}"
     g.append(f"[{last}]ass=graphics.ass:fontsdir=fonts[gfx]")
     last = "gfx"
-    inputs = ["-i", src, "-i", audio]
+    first_overlay = 2 + len(broll or [])
     for k, o in enumerate(overlays):
-        idx = k + 2
+        idx = k + first_overlay
         dur = max(0.2, o["end"] - o["start"])
         inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{dur:.3f}", "-i", o["png"]]
         S = int(o["size"])

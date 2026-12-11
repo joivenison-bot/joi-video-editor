@@ -32,6 +32,7 @@ def main(argv=None) -> int:
     ap.add_argument("--crf", type=int, default=20)
     ap.add_argument("--preset", default=None, help="x264 preset (default medium, env X264_PRESET)")
     ap.add_argument("--no-small", action="store_true", help="skip edited_24mb.mp4")
+    ap.add_argument("--broll", help="optional b-roll JSON {clips:[{file, keywords}]} (see broll.py)")
     args = ap.parse_args(argv)
 
     args.src = str(Path(args.src).resolve())  # ffmpeg runs inside out/work, so never pass a relative path
@@ -119,11 +120,33 @@ def main(argv=None) -> int:
         with log.step(step):
             audio = render.render_audio(args.src, info, plan["segments"], plan["out_duration"], work, log)
 
+        broll = []
+        if args.broll:
+            step = "b-roll plan"
+            with log.step(step):
+                try:
+                    import broll as brollmod
+                    broll = brollmod.plan(args.broll, plan["words"], plan["out_duration"], log)
+                except Exception as e:  # noqa: BLE001 - b-roll is optional, never block the reel
+                    log.note(f"b-roll: plan failed ({type(e).__name__}: {e}), no b-roll")
+                    broll = []
+                result["broll"] = broll
+                log(f"b-roll: {len(broll)} clip(s) " + ", ".join(f"{b['start']:.1f}s {b['how']} {b['keyword']}"
+                                                         for b in broll))
+
         step = "render edited.mp4"
         with log.step(step):
             edited = out / "edited.mp4"
-            render.render_video(args.src, info, plan, framing, work / "graphics.ass", overlays, audio, edited,
-                                work, log, crf=args.crf, preset=args.preset)
+            try:
+                render.render_video(args.src, info, plan, framing, work / "graphics.ass", overlays, audio, edited,
+                                    work, log, crf=args.crf, preset=args.preset, broll=broll)
+            except Exception as e:  # noqa: BLE001
+                if not broll:
+                    raise
+                log.note(f"b-roll: render with b-roll failed ({type(e).__name__}), rendering without it")
+                result["broll"] = []
+                render.render_video(args.src, info, plan, framing, work / "graphics.ass", overlays, audio, edited,
+                                    work, log, crf=args.crf, preset=args.preset)
             o = probe(edited)
             result["edited"] = {"path": str(edited), "bytes": edited.stat().st_size,
                                 "duration": round(o["duration"], 2), "size": f"{o['width']}x{o['height']}"}
