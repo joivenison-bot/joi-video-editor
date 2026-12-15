@@ -1,0 +1,2 @@
+librnnoise.so            RNNoise (Xiph.Org / Jean-Marc Valin), BSD-3-Clause. Linux x86_64 build taken from the PyPI package pyrnnoise 0.4.6 (Apache-2.0).
+selfie_segmentation.tflite   MediaPipe Selfie Segmentation (Google), Apache-2.0. Taken from the PyPI package mediapipe 0.10.21.
