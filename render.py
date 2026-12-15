@@ -1,11 +1,10 @@
 """Rendering with ffmpeg: framing (9:16 crop on the face, or fit + blurred background for screen shares),
 jump cuts (frame-accurate select for video, sample-accurate atrim for audio), T1 zoom punches, ASS graphics,
-emoji overlays, -14 LUFS loudness (2-pass loudnorm), H.264 High + AAC 48 kHz. Then edited_24mb.mp4 (2-pass
+emoji overlays, -14 LUFS loudness (voice.py), H.264 High + AAC 48 kHz. Then edited_24mb.mp4 (2-pass
 to fit the HighLevel 25 MB file limit) and cover.jpg.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -13,7 +12,54 @@ from pathlib import Path
 
 from common import FONTS_DIR, FPS, H, W, Log, ffmpeg
 
-ZOOM = 1.18
+
+
+def analyse_look(workdir: Path, info: dict, log: Log) -> dict:
+    """Gentle automatic picture correction from the sampled frames: lifts a dark ROOM, removes a colour cast,
+    sharpens / de-noises small sources. Small limits on purpose: skin tones must stay true."""
+    look = {"gamma": 1.0, "r": 1.0, "b": 1.0, "filter": ""}
+    try:
+        import cv2  # type: ignore
+        import numpy as np
+        ims = [cv2.imread(str(p)) for p in sorted((workdir / "faces").glob("f*.jpg"))]
+        ims = [cv2.resize(i, (90, 160)).astype(np.float32) for i in ims if i is not None]
+        if not ims:
+            return look
+        px = np.concatenate([i.reshape(-1, 3) for i in ims])
+        y = px @ np.array([0.0722, 0.7152, 0.2126], np.float32)
+        med, p90 = float(np.median(y)) / 255, float(np.percentile(y, 90)) / 255
+        dark = min(0.34 - med, 0.80 - p90)
+        look["gamma"] = round(1 + float(np.clip(dark * 1.0, 0, 0.22)), 3)
+        # colour cast from near-grey, mid-bright pixels only (walls, papers), never from skin or clothes
+        sat = px.max(1) - px.min(1)
+        grey = px[(sat < 0.16 * px.max(1) + 4) & (y > 60) & (y < 235)]
+        if len(grey) > 0.04 * len(px):
+            b, g, r = grey.mean(0)
+            look["r"] = round(float(np.clip(1 + (g / r - 1) * 0.5, 0.96, 1.05)), 3)
+            look["b"] = round(float(np.clip(1 + (g / b - 1) * 0.5, 0.96, 1.05)), 3)
+        f = []
+        if med < 0.22 or info["width"] < 700:
+            f.append("hqdn3d=1.2:1.0:3:3")
+        if look["gamma"] > 1.02 or look["r"] != 1 or look["b"] != 1:
+            f.append(f"eq=gamma={look['gamma']}:gamma_r={look['r']}:gamma_b={look['b']}:contrast=1.03:saturation=1.05")
+        look["filter"] = ",".join(f)
+        look["sharpen"] = "unsharp=5:5:0.5:5:5:0" if info["width"] < 1000 else "unsharp=3:3:0.25:3:3:0"
+    except Exception as e:  # noqa: BLE001 - cosmetic only
+        log.note(f"picture correction skipped ({type(e).__name__}: {e})")
+    return look
+
+
+def face_box_out(info: dict, fr: dict) -> dict | None:
+    """Chin and head-top height (output px) over the whole clip, so text stays off the face."""
+    if not fr.get("face"):
+        return None
+    _, (fx, fy) = base_chain(info, fr)
+    if fr["mode"] == "fit":
+        return None
+    s = max(W / info["width"], H / info["height"])
+    fh = fr["face"]["h"] * info["height"] * s
+    drop = (fr["face"].get("cy_low", fr["face"]["cy"]) - fr["face"]["cy"]) * info["height"] * s
+    return {"chin": fy + drop + fh * 0.56, "top": fy - fh * 0.75, "h": fh}
 
 
 # ------------------------------------------------------------------ framing
@@ -42,13 +88,13 @@ def analyse_framing(src, info: dict, workdir: Path, log: Log) -> dict:
             faces = casc.detectMultiScale(g, scaleFactor=1.1, minNeighbors=6, minSize=(int(iw * 0.04),) * 2)
             if len(faces):
                 x, y, fw, fh = max(faces, key=lambda f: f[2] * f[3])
-                found.append(((x + fw / 2) / iw, (y + fh / 2) / ih, fh / ih))
+                found.append((float((x + fw / 2) / iw), float((y + fh / 2) / ih), float(fh / ih)))
         if found:
             found.sort(key=lambda f: f[2])
             med = found[len(found) // 2]
             xs = sorted(f[0] for f in found)
             ys = sorted(f[1] for f in found)
-            face = {"cx": xs[len(xs) // 2], "cy": ys[len(ys) // 2], "h": med[2], "hits": len(found)}
+            face = {"cx": xs[len(xs) // 2], "cy": ys[len(ys) // 2], "cy_low": ys[int(len(ys) * 0.8)], "h": med[2], "hits": len(found)}
     except ImportError:
         log.note("OpenCV not installed: no face detection, using centre framing")
     except Exception as e:
@@ -109,17 +155,8 @@ def render_audio(src, info, segments, out_duration, workdir: Path, log: Log) -> 
     parts.append("".join(f"[ac{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1[acat]")
     raw = workdir / "cut_raw.wav"
     ffmpeg(["-i", src, "-filter_complex", "".join(parts), "-map", "[acat]", "-ac", "2", "-c:a", "pcm_s16le", raw])
-    # loudnorm pass 1 (measure) + pass 2 (apply, linear) -> -14 LUFS, TP -1 dB
-    p = ffmpeg(["-i", raw, "-af", "loudnorm=I=-14:TP=-1:LRA=11:print_format=json", "-f", "null", "-"])
-    m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", p.stderr, re.S)
-    if m:
-        st = json.loads(m.group(0))
-        af = (f"loudnorm=I=-14:TP=-1:LRA=11:measured_I={st['input_i']}:measured_TP={st['input_tp']}:"
-              f"measured_LRA={st['input_lra']}:measured_thresh={st['input_thresh']}:offset={st['target_offset']}:"
-              f"linear=true:print_format=summary,aresample=48000")
-    else:
-        af = "loudnorm=I=-14:TP=-1:LRA=11,aresample=48000"
-    ffmpeg(["-i", raw, "-af", af, "-ar", "48000", "-c:a", "pcm_s16le", wav])
+    import voice
+    voice.loudness(raw, wav)  # the clean-up already ran on the whole recording; only re-level after the cuts
     return wav
 
 
@@ -130,11 +167,34 @@ def measure_lufs(path) -> float | None:
 
 
 # ------------------------------------------------------------------ video
+def picture_graph(info, plan, framing, window=None) -> tuple[list[str], str]:
+    """Filter graph [0:v] -> cut, colour-corrected, framed, zoomed 1080x1920 picture. window = (start, end) keeps
+    only that part of the output timeline (timestamps unchanged)."""
+    chain, (fx, fy) = base_chain(info, framing)
+    look = framing.get("look") or {}
+    pre = f",trim=start={window[0] - 0.25 / FPS:.5f}:end={window[1] - 0.25 / FPS:.5f}" if window else ""
+    g = [f"[0:v]fps={FPS},select='{_between_sum(plan['segments'])}',setpts=N/{FPS}/TB{pre}"
+         + (f",{look['filter']}" if look.get("filter") else "") + "[vsel]", chain]
+    last = "base"
+    if look.get("sharpen"):
+        g.append(f"[base]{look['sharpen']}[shp]")
+        last = "shp"
+    for z in sorted({s["zoom"] for s in plan["shots"] if s["zoom"] > 1.0}):
+        iv = [(s["start"], s["end"]) for s in plan["shots"] if s["zoom"] == z]
+        n = int(round(z * 100))
+        zw, zh = int(round(W * z / 2) * 2), int(round(H * z / 2) * 2)
+        zx = int(min(max(fx * (z - 1), 0), zw - W))
+        zy = int(min(max(fy * (z - 1), 0), zh - H))
+        g.append(f"[{last}]split=2[p{n}][q{n}];[q{n}]scale={zw}:{zh}:flags=bicubic,crop={W}:{H}:{zx}:{zy}[r{n}];"
+                 f"[p{n}][r{n}]overlay=0:0:enable='{_between_sum(iv)}'[z{n}]")
+        last = f"z{n}"
+    return g, last
+
+
 def render_video(src, info, plan: dict, framing: dict, ass_path: Path, overlays: list, audio: Path,
-                 out_path: Path, workdir: Path, log: Log, crf=20, preset=None, broll: list | None = None):
+                 out_path: Path, workdir: Path, log: Log, crf=20, preset=None, broll: list | None = None,
+                 scenes: list | None = None):
     preset = preset or os.environ.get("X264_PRESET", "medium")
-    segs = plan["segments"]
-    shots = plan["shots"]
     # fonts for libass: a local folder name avoids escaping problems in the filter string
     fdir = workdir / "fonts"
     if not fdir.exists():
@@ -142,23 +202,20 @@ def render_video(src, info, plan: dict, framing: dict, ass_path: Path, overlays:
     if Path(ass_path).resolve() != (workdir / "graphics.ass").resolve():
         shutil.copy(ass_path, workdir / "graphics.ass")
 
-    chain, (fx, fy) = base_chain(info, framing)
-    g = [f"[0:v]fps={FPS},select='{_between_sum(segs)}',setpts=N/{FPS}/TB[vsel]", chain]
-    zoom_iv = [(s["start"], s["end"]) for s in shots if s["zoom"] > 1.0]
-    last = "base"
-    if zoom_iv:
-        zw, zh = int(round(W * ZOOM / 2) * 2), int(round(H * ZOOM / 2) * 2)
-        zx = int(min(max(fx * (ZOOM - 1), 0), zw - W))
-        zy = int(min(max(fy * (ZOOM - 1), 0), zh - H))
-        g.append(f"[base]split=2[b1][b2];[b2]scale={zw}:{zh}:flags=bicubic,crop={W}:{H}:{zx}:{zy}[bz];"
-                 f"[b1][bz]overlay=0:0:enable='{_between_sum(zoom_iv)}'[zv]")
-        last = "zv"
+    g, last = picture_graph(info, plan, framing)
     inputs = ["-i", src, "-i", audio]
-    # optional b-roll: full-screen clips under the captions/graphics, 0.2 s fade in/out
+    # widget scenes (widgets.py) and optional b-roll: full-screen clips under the captions/graphics
+    broll = list(scenes or []) + list(broll or [])
     for k, b in enumerate(broll or []):
         idx = 2 + k
         d = max(0.4, b["end"] - b["start"])
         inputs += ["-t", f"{d + 0.05:.3f}", "-i", b["path"]]
+        if b.get("scene"):  # already 1080x1920 and frame-exact: no fades
+            g.append(f"[{idx}:v]setsar=1,setpts=PTS-STARTPTS+{b['start']:.5f}/TB[br{k}]")
+            g.append(f"[{last}][br{k}]overlay=0:0:eof_action=pass:"
+                     f"enable='{_between_sum([(b['start'], b['end'])])}'[bv{k}]")
+            last = f"bv{k}"
+            continue
         g.append(f"[{idx}:v]fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,"
                  f"format=rgba,fade=t=in:st=0:d=0.2:alpha=1,fade=t=out:st={max(0, d - 0.2):.3f}:d=0.2:alpha=1,"
                  f"setpts=PTS-STARTPTS+{b['start']:.3f}/TB[br{k}]")

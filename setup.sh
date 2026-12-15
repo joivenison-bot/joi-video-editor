@@ -29,7 +29,7 @@ fi
 mkdir -p ~/.fonts && cp fonts/*.ttf ~/.fonts/ 2>/dev/null && (fc-cache -f >/dev/null 2>&1 || true)
 ok "fonts: $(ls fonts/*.ttf | wc -l) files"
 
-# 4. Pre-download the whisper 'base' model into ./models (3 tries; 2nd/3rd try without Xet storage)
+# 4. Pre-download the whisper models ('base' = safety net, 'small' = better words) into ./models (3 tries; 2nd/3rd try without Xet storage)
 for i in 1 2 3; do
   if [ $i -gt 1 ]; then export HF_HUB_DISABLE_XET=1; sleep $((i*5)); fi
   if $PY -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8', download_root='models')" 2>/tmp/whisper.err; then
@@ -37,6 +37,8 @@ for i in 1 2 3; do
   fi
   err "whisper model download try $i failed: $(tail -1 /tmp/whisper.err)"
 done
+$PY -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8', download_root='models')" 2>/tmp/whisper.err \
+  && ok "whisper model 'small' ready in ./models" || echo "SETUP NOTE:  whisper 'small' not downloaded, 'base' will be used"
 [ "${MODEL_OK:-0}" = "1" ] || err "NO speech model: captions will use script alignment (allow huggingface.co, *.hf.co, *.xethub.hf.co in the environment's network settings)"
 
 # 5. Self-test: 4 s synthetic clip through the whole editor (script-alignment captions, no model needed)

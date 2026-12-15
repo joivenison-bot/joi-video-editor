@@ -305,6 +305,7 @@ def hook_graphics(ass: Ass, overlays: list, text: str, style: str, start: float,
     items = split_emoji(text.upper().strip())
     lines = _wrap_items(items, key, em, maxw - 2 * pad)
     pitch = em * lh
+    cy = below_chin(cy, len(lines) * pitch / 2 + pad, start, end, low=1300)
     widths = [sum(p[2] for p in ln) for ln in lines]
     two_pills = template.upper().startswith("T4") and style == "B" and len(lines) > 1
     if two_pills:
@@ -346,6 +347,17 @@ def hook_graphics(ass: Ass, overlays: list, text: str, style: str, start: float,
     return extent
 
 
+FACE: dict = {"chin": None, "shift": []}   # set by build(): lowest chin (px), widget windows that move the speaker
+
+
+def below_chin(cy: float, half_h: float, gs: float, ge: float, low: float = 1500) -> float:
+    """Captions sit on the chest, never on the mouth / chin (also while a widget has moved the speaker down)."""
+    if not FACE["chin"]:
+        return cy
+    dy = max([w["dy"] for w in FACE["shift"] if gs < w["end"] and ge > w["start"]], default=0)
+    return min(max(cy, FACE["chin"] + dy + 24 + half_h), max(cy, low))
+
+
 def clear_of_hook(cy: float, half_h: float, gs: float, avoid) -> float:
     """Move a caption block below the hook box while both are on screen."""
     if not avoid or gs >= avoid[0]:
@@ -362,7 +374,7 @@ PROFANITY = re.compile(r"^(F)U(CK\w*)$|^(SH)I(T\w*)$|^(B)I(TCH\w*)$|^(D)A(MN\w*)
 
 def cap_word(w: str) -> str:
     w = w.replace("’", "'").strip()
-    w = re.sub(r"^[^\w$#@'%]+|[^\w%'$]+$", "", w).upper()
+    w = re.sub(r"^[^\w$#@'%]+|[^\w%'$+]+$", "", w).upper()
     m = PROFANITY.match(w)
     if m:  # brand-safe: F*CK, SH*T ...
         g = [x for x in m.groups() if x is not None]
@@ -377,22 +389,48 @@ def word_kind(w: str) -> str:
     return "gold"
 
 
+WEAK_END = {"the", "a", "an", "to", "of", "and", "or", "for", "in", "on", "at", "with", "your", "my", "our", "their",
+            "is", "are", "be", "we", "you", "i", "they", "it", "that", "which", "will", "would", "can", "from", "by",
+            "if", "but", "so", "as", "when", "this", "have", "has", "not", "no", "get", "top"}
+
+
 def group_words(words, max_words, max_gap, sentence_break_min=1):
-    groups, cur = [], []
+    """Caption groups: first hard breaks (pause, sentence end), then each run is split where it reads best:
+    never a lone word at the end, and no group ending on a small word like "the" / "for" if it can be avoided."""
+    runs, cur = [], []
     for w in words:
         if not cap_word(w["w"]):
             continue
-        if cur:
-            prev = cur[-1]
-            gap = w["s"] - prev["e"]
-            ends = prev["w"].rstrip()[-1:] in ".?!"
-            comma = prev["w"].rstrip()[-1:] in ",;:"
-            if (len(cur) >= max_words or gap > max_gap or (ends and len(cur) >= sentence_break_min)
-                    or (comma and len(cur) >= 2)):
-                groups.append(cur); cur = []
+        if cur and (w["s"] - cur[-1]["e"] > max_gap or (cur[-1]["w"].rstrip()[-1:] in ".?!"
+                                                         and len(cur) >= sentence_break_min)):
+            runs.append(cur); cur = []
         cur.append(w)
     if cur:
-        groups.append(cur)
+        runs.append(cur)
+    ideal = max_words * 0.75
+    groups = []
+    for r in runs:
+        n = len(r)
+        best = [0.0] + [1e9] * n
+        back = [0] * (n + 1)
+        for j in range(1, n + 1):
+            for i in range(max(0, j - max_words), j):
+                k = j - i
+                last = r[j - 1]["w"].rstrip()
+                cost = best[i] + ((k - ideal) / max_words) ** 2 * 2 + 0.3
+                if k == 1 and n > 1:
+                    cost += 2.0
+                if j < n:
+                    cost += 1.6 if norm(last) in WEAK_END else 0.0
+                    cost -= 0.8 if last[-1:] in ",;:" else 0.0
+                if any(r[x]["w"].rstrip()[-1:] in ",;:" for x in range(i + 1, j - 1)):
+                    cost += 0.5
+                if cost < best[j]:
+                    best[j], back[j] = cost, i
+        cuts, j = [], n
+        while j:
+            cuts.append((back[j], j)); j = back[j]
+        groups += [r[a:b] for a, b in reversed(cuts)]
     return groups
 
 
@@ -487,7 +525,7 @@ T2_KEY, T2_EM, T2_CY, T2_MAXW = "mont_bk", 64, 1230, 900
 
 
 def pick_keyword(g) -> int:
-    best, bi = -1, 0
+    best, bi = -1, -1     # -1 = only small words: no highlight
     for i, w in enumerate(g):
         t = norm(w["w"])
         if not t or t in STOP:
@@ -500,7 +538,7 @@ def pick_keyword(g) -> int:
 
 def t2a_captions(ass: Ass, words, out_duration, avoid=None):
     geoms = []
-    groups = group_words(words, 8, 0.35, sentence_break_min=2)
+    groups = group_words(words, 6, 0.35, sentence_break_min=2)
     times = group_times(groups, out_duration)
     sp = tw(T2_KEY, T2_EM, " ")
     pitch = T2_EM * 1.12
@@ -509,7 +547,8 @@ def t2a_captions(ass: Ass, words, out_duration, avoid=None):
         toks = [cap_word(w["w"]) for w in g]
         wid = [tw(T2_KEY, T2_EM, t) for t in toks]
         lines = split_lines(toks, wid, sp, T2_MAXW, force_two=len(toks) >= 4)
-        cy = clear_of_hook(T2_CY, len(lines) * pitch / 2, gs, avoid)
+        cy = below_chin(T2_CY, len(lines) * pitch / 2, gs, ge)
+        cy = clear_of_hook(cy, len(lines) * pitch / 2, gs, avoid)
         line_y = [cy + (i - (len(lines) - 1) / 2) * pitch for i in range(len(lines))]
         kw = pick_keyword(g)
         wpos = {}
@@ -531,7 +570,7 @@ def t2a_captions(ass: Ass, words, out_duration, avoid=None):
                     ass.add(41, gs, ge, f"{{\\an5\\pos({cx:.1f},{line_y[li]:.1f}){tags}\\c&HFFFFFF&}}{esc(toks[i])}")
                 x += wid[i] + sp
         maxw = max(sum(wid[i] for i in idxs) + sp * (len(idxs) - 1) for idxs in lines)
-        geoms.append({"start": gs, "end": ge, "top": line_y[0] - T2_EM * 0.45, "width": maxw, "words": g,
+        geoms.append({"start": gs, "end": ge, "top": line_y[0] - T2_EM * 0.45, "bottom": line_y[-1] + T2_EM * 0.5, "width": maxw, "words": g,
                       "wpos": wpos})
     return geoms
 
@@ -571,8 +610,8 @@ def chips_from_beats(beats: list[dict]) -> list[dict]:
         if not lab:
             lab = " ".join(beats[c["beat"]]["say"].split()[:3])
         lab = re.sub(r"\s+", " ", lab).upper()
-        if len(lab) > 26:
-            lab = " ".join(lab[:26].split()[:-1]) or lab[:26]
+        if len(lab) > 34:
+            lab = " ".join(lab[:34].split()[:-1]) or lab[:34]
         c["label"] = lab
     return numbered[:5]
 
@@ -656,7 +695,7 @@ def chip_graphics(ass: Ass, chips, total: int, min_start: float):
             continue
         em = 40
         lw = tw("mont_xb", em, c["label"])
-        while lw > 600 and em > 28:
+        while lw > 660 and em > 26:
             em -= 2
             lw = tw("mont_xb", em, c["label"])
         circle, dot, dgap = 62, 12, 10
@@ -700,7 +739,8 @@ def _dashed_rect(w, h, dash=14, gap=9, th=3):
 
 
 def list_slate(ass: Ass, n: int, s: float, e: float):
-    CW, CH, CX, CY = 880, 400, 540, 1100
+    CW, CH, CX = 880, 400, 540
+    CY = min(1240, max(1100, (FACE["chin"] or 0) + 24 + CH / 2))     # below the chin, above the captions
     mv = lambda x, y: f"\\move({x:.1f},{y + 40:.1f},{x:.1f},{y:.1f},0,200)\\fad(200,150)"
     ass.add(60, s, e, f"{{\\an7{mv(CX - CW / 2, CY - CH / 2)}\\shad0\\bord2\\3c&H3A98C6&{c1(CARD_FILL)}\\p1}}"
                       f"{rrect(CW, CH, 20)}{{\\p0}}")
@@ -778,7 +818,7 @@ def emoji_for(word: str) -> str | None:
     return None
 
 
-def emoji_pops(geoms, stamps, hook_end, out_duration, size=132):
+def emoji_pops(geoms, stamps, hook_end, out_duration, size=132, busy=()):
     pops, last_t, last_by = [], -99.0, {}
     for g in geoms:
         for i, w in enumerate(g["words"]):
@@ -789,7 +829,7 @@ def emoji_pops(geoms, stamps, hook_end, out_duration, size=132):
             e = s + 0.8
             if s < hook_end + 0.1 or e > out_duration or s - last_t < 2.2 or s - last_by.get(stem, -99) < 6:
                 continue
-            if any(not (e <= a or s >= b) for a, b in stamps):
+            if any(not (e <= a or s >= b) for a, b in list(stamps) + list(busy)):
                 continue
             png = emoji_png(stem)
             if not png:
@@ -797,6 +837,9 @@ def emoji_pops(geoms, stamps, hook_end, out_duration, size=132):
             cx, _ = g["wpos"].get(i, (540, 0))
             cx = min(max(cx, 110 + size / 2), 900 - size / 2)
             cy = g["top"] - size / 2 - 18
+            dy = max([x["dy"] for x in FACE["shift"] if s < x["end"] and e > x["start"]], default=0)
+            if FACE["chin"] and cy - size / 2 < FACE["chin"] + dy and g.get("bottom"):
+                cy = g["bottom"] + size / 2 + 14     # would sit on the face: show it under the caption
             pops.append({"png": str(png), "cx": cx, "cy": cy, "size": size, "start": round(s, 3),
                          "end": round(e, 3), "pop": True, "word": w["w"]})
             last_t, last_by[stem] = s, s
@@ -804,7 +847,10 @@ def emoji_pops(geoms, stamps, hook_end, out_duration, size=132):
 
 
 # ------------------------------------------------------------------ main entry
-def build(job: dict, words: list[dict], out_duration: float, template: str, ass_path: Path) -> dict:
+def build(job: dict, words: list[dict], out_duration: float, template: str, ass_path: Path,
+          face: dict | None = None, scenes: list | None = None) -> dict:
+    FACE["chin"] = (face or {}).get("chin")
+    FACE["shift"] = list(scenes or [])
     ass = Ass()
     overlays: list[dict] = []
     t = template.upper()
@@ -840,14 +886,22 @@ def build(job: dict, words: list[dict], out_duration: float, template: str, ass_
             else:
                 decision = f"{len(chips)} of {len(planned)} chips shown (matched in the speech)"
                 # dots + slate keep the script's point count; unmatched points just get no chip
-                chip_graphics(ass, chips, len(planned), min_start=hook_end)
+                # a widget uses the same space at the top: the chip steps aside for it
+                shown = []
+                for c in chips:
+                    a = max(c["start"], hook_end)
+                    for x in sorted(scenes or [], key=lambda x: x["start"]):
+                        if x["start"] < c["end"] and x["end"] > a:
+                            shown.append({**c, "start": a, "end": x["start"]}); a = x["end"]
+                    shown.append({**c, "start": a})
+                chip_graphics(ass, shown, len(planned), min_start=hook_end)
                 first = chips[0]["start"]
                 s = max(hook_end + 0.1, first - 1.7)
                 e = first + 0.2
-                if e - s >= 0.9:
+                if e - s >= 0.9 and not any(x["start"] < e and x["end"] > s for x in scenes or []):
                     list_slate(ass, len(planned), s, e)
         stamps = stamp_graphics(ass, words, hook_end, out_duration)
-    pops = emoji_pops(geoms, stamps, hook_end, out_duration)
+    pops = emoji_pops(geoms, stamps, hook_end, out_duration, busy=[(x["start"], x["end"]) for x in scenes or []])
     overlays.extend(pops)
     ass_path.write_text(ass.render(), encoding="utf-8")
     return {"hook_style": style, "hook_end": hook_end, "caption_groups": len(geoms),

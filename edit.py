@@ -33,6 +33,8 @@ def main(argv=None) -> int:
     ap.add_argument("--preset", default=None, help="x264 preset (default medium, env X264_PRESET)")
     ap.add_argument("--no-small", action="store_true", help="skip edited_24mb.mp4")
     ap.add_argument("--broll", help="optional b-roll JSON {clips:[{file, keywords}]} (see broll.py)")
+    ap.add_argument("--widgets", default="auto", choices=["auto", "off"],
+                    help="auto = cards behind the speaker where the speech calls for them (see widgets.py)")
     args = ap.parse_args(argv)
 
     args.src = str(Path(args.src).resolve())  # ffmpeg runs inside out/work, so never pass a relative path
@@ -65,6 +67,20 @@ def main(argv=None) -> int:
             if info["duration"] < 1:
                 raise RuntimeError("input video is shorter than 1 second")
 
+        voice_wav, silences = None, []
+        if info["has_audio"]:
+            step = "voice clean-up"
+            with log.step(step):
+                import voice
+                from common import ffmpeg
+                rawwav, voice_wav = work / "voice_raw.wav", work / "voice.wav"
+                ffmpeg(["-i", args.src, "-vn", "-ac", "2", "-ar", "48000", "-af", "aresample=async=1:first_pts=0",
+                        "-c:a", "pcm_s16le", rawwav])
+                vinfo = voice.clean(rawwav, voice_wav, work, log)
+                silences = vinfo.pop("silences", [])
+                result["voice"] = vinfo
+                log(f"voice: {vinfo}")
+
         step = "transcribe"
         with log.step(step):
             from transcribe import transcribe
@@ -73,7 +89,7 @@ def main(argv=None) -> int:
                 tr = json.loads(Path(args.transcript).read_text(encoding="utf-8"))
                 log(f"reusing transcript {args.transcript}")
             else:
-                tr = transcribe(args.src, job, work, info["duration"], log, force_mode=mode)
+                tr = transcribe(voice_wav or args.src, job, work, info["duration"], log, force_mode=mode)
             write_json(out / "transcript.json", tr)
             result["captions_mode"] = tr["mode"]
             result["speech_model"] = tr.get("model")
@@ -84,7 +100,8 @@ def main(argv=None) -> int:
         step = "cut plan"
         with log.step(step):
             from cut import plan_cuts
-            plan = plan_cuts(tr["words"], info["duration"], template)
+            plan = plan_cuts(tr["words"], info["duration"], template,
+                             silences=silences if tr["mode"] == "whisper" else [])
             write_json(work / "cut_plan.json", {k: v for k, v in plan.items()})
             log(f"{len(plan['segments'])} segments, {len(plan['shots'])} shots, "
                 f"{info['duration']:.1f}s -> {plan['out_duration']:.1f}s, max gap {plan['max_gap']}s, "
@@ -93,32 +110,15 @@ def main(argv=None) -> int:
                            "duration_in": round(info["duration"], 2), "duration_out": plan["out_duration"],
                            "max_word_gap": plan["max_gap"], "dropped_words": plan["dropped"]})
 
-        step = "graphics"
-        with log.step(step):
-            import graphics
-            gfx = graphics.build(job, plan["words"], plan["out_duration"], template, work / "graphics.ass")
-            overlays = gfx.pop("overlays")
-            result["graphics"] = gfx
-            result["chips_matched"] = gfx["chips_matched"]
-            result["chips_skipped"] = gfx["chips_skipped"]
-            result["chips_decision"] = gfx["chips_decision"]
-            if gfx["chips_skipped"]:
-                log.note(f"chips: {gfx['chips_decision']}; skipped "
-                         + ", ".join(f"{c['n']:02d} {c['label']} ({c['reason']}, score {c['score']})"
-                                     for c in gfx["chips_skipped"]))
-            log(f"hook style {gfx['hook_style']}, {gfx['caption_groups']} caption groups, "
-                f"{len(gfx['chips'])} chips, {gfx['stamps']} stamps, {len(gfx['emoji'])} emoji pops")
-
         step = "framing"
         with log.step(step):
             import render
             framing = render.analyse_framing(args.src, info, work, log)
             result["framing"] = {"mode": framing["mode"], "face": framing["face"]}
+            framing["look"] = render.analyse_look(work, info, log)
+            face = render.face_box_out(info, framing)
+            result["framing"]["look"] = framing["look"]
             log(f"framing {framing['mode']} face={framing['face']}")
-
-        step = "audio"
-        with log.step(step):
-            audio = render.render_audio(args.src, info, plan["segments"], plan["out_duration"], work, log)
 
         broll = []
         if args.broll:
@@ -134,17 +134,52 @@ def main(argv=None) -> int:
                 log(f"b-roll: {len(broll)} clip(s) " + ", ".join(f"{b['start']:.1f}s {b['how']} {b['keyword']}"
                                                          for b in broll))
 
+        scenes = []
+        if args.widgets == "auto" and tr["mode"] == "whisper" and framing["mode"] == "cover":
+            step = "widgets"
+            with log.step(step):
+                try:
+                    import widgets
+                    planned = widgets.plan(job, plan["words"], plan["out_duration"], template, log,
+                                           busy=[(b["start"] - 0.5, b["end"] + 0.5) for b in broll])
+                    scenes = widgets.make_scenes(args.src, info, plan, framing, planned, face, template, work, log)
+                except Exception as e:  # noqa: BLE001 - widgets are optional, never block the reel
+                    log.note(f"widgets: failed ({type(e).__name__}: {e}), none shown")
+                    scenes = []
+        result["widgets"] = [{k: s[k] for k in ("kind", "start", "end", "why")} for s in scenes]
+
+        step = "graphics"
+        with log.step(step):
+            import graphics
+            gfx = graphics.build(job, plan["words"], plan["out_duration"], template, work / "graphics.ass",
+                                 face=face, scenes=scenes)
+            overlays = gfx.pop("overlays")
+            result["graphics"] = gfx
+            result["chips_matched"] = gfx["chips_matched"]
+            result["chips_skipped"] = gfx["chips_skipped"]
+            result["chips_decision"] = gfx["chips_decision"]
+            if gfx["chips_skipped"]:
+                log.note(f"chips: {gfx['chips_decision']}; skipped "
+                         + ", ".join(f"{c['n']:02d} {c['label']} ({c['reason']}, score {c['score']})"
+                                     for c in gfx["chips_skipped"]))
+            log(f"hook style {gfx['hook_style']}, {gfx['caption_groups']} caption groups, "
+                f"{len(gfx['chips'])} chips, {gfx['stamps']} stamps, {len(gfx['emoji'])} emoji pops")
+
+        step = "audio"
+        with log.step(step):
+            audio = render.render_audio(voice_wav or args.src, info, plan["segments"], plan["out_duration"], work, log)
+
         step = "render edited.mp4"
         with log.step(step):
             edited = out / "edited.mp4"
             try:
                 render.render_video(args.src, info, plan, framing, work / "graphics.ass", overlays, audio, edited,
-                                    work, log, crf=args.crf, preset=args.preset, broll=broll)
+                                    work, log, crf=args.crf, preset=args.preset, broll=broll, scenes=scenes)
             except Exception as e:  # noqa: BLE001
-                if not broll:
+                if not broll and not scenes:
                     raise
-                log.note(f"b-roll: render with b-roll failed ({type(e).__name__}), rendering without it")
-                result["broll"] = []
+                log.note(f"render with b-roll / widgets failed ({type(e).__name__}), rendering without them")
+                result["broll"], result["widgets"] = [], []
                 render.render_video(args.src, info, plan, framing, work / "graphics.ass", overlays, audio, edited,
                                     work, log, crf=args.crf, preset=args.preset)
             o = probe(edited)

@@ -48,6 +48,16 @@ def load_model(log: Log):
     no_dl = os.environ.get("NO_DOWNLOAD") == "1"
     errors = []
     kw = dict(device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4)
+    # pass 0: the better model, if only a smaller one is on disk (1 try; needs huggingface.co)
+    on_disk = [n for n in chain if any(MODELS_DIR.glob(f"models--*whisper-{n}/snapshots/*/model.bin"))
+               or _local_model_dirs(n)]
+    if not no_dl and chain and chain[0] not in on_disk:
+        try:
+            log(f"whisper: getting the better model {chain[0]}")
+            MODELS_DIR.mkdir(parents=True, exist_ok=True)
+            return WhisperModel(chain[0], download_root=str(MODELS_DIR), **kw), f"{chain[0]} (downloaded)"
+        except Exception as e:
+            errors.append(f"download {chain[0]}: {type(e).__name__}")
     # pass 1: anything already on disk (fast, no network)
     for name in chain:
         for d in _local_model_dirs(name):
@@ -78,7 +88,7 @@ def load_model(log: Log):
     return None, "no speech model could be loaded or downloaded"
 
 
-def whisper_words(wav, log: Log, language="en"):
+def whisper_words(wav, log: Log, language="en", vocab: str = ""):
     model, name = load_model(log)
     if model is None:
         return None, name
@@ -89,7 +99,7 @@ def whisper_words(wav, log: Log, language="en"):
         audio = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
     segs, info = model.transcribe(audio, language=language or None, word_timestamps=True, vad_filter=True,
                                   vad_parameters={"min_silence_duration_ms": 300}, beam_size=5,
-                                  initial_prompt=VOCAB_PROMPT, condition_on_previous_text=False)
+                                  initial_prompt=(VOCAB_PROMPT + " " + vocab).strip(), condition_on_previous_text=False)
     words = []
     for seg in segs:
         for w in seg.words or []:
@@ -158,6 +168,15 @@ def script_align(src, script: str, duration: float, log: Log):
     return words
 
 
+def vocab_from_job(job: dict) -> str:
+    """Names and numbers from the script (only as spelling help for the speech model, never as captions)."""
+    seen = []
+    for m in re.findall(r"\b(?:[A-Z][A-Za-z&]*[A-Z][A-Za-z&]*|\d[\d,.]*[+%]?)\b", script_text_from_job(job)):
+        if m not in seen and len(m) > 1:
+            seen.append(m)
+    return ", ".join(seen[:15])
+
+
 # ---------------------------------------------------------------- entry
 def transcribe(src, job: dict, workdir: Path, duration: float, log: Log, force_mode: str = "auto") -> dict:
     wav = workdir / "speech16k.wav"
@@ -165,7 +184,8 @@ def transcribe(src, job: dict, workdir: Path, duration: float, log: Log, force_m
     reason = ""
     if force_mode in ("auto", "whisper"):
         try:
-            words, name = whisper_words(wav, log, language=job.get("language", "en"))
+            words, name = whisper_words(wav, log, language=job.get("language", "en"),
+                                        vocab=vocab_from_job(job))
         except Exception as e:  # never let the speech model kill the job
             words, name = None, f"whisper crashed: {type(e).__name__}: {str(e)[:200]}"
             log(name)

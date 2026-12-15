@@ -35,7 +35,9 @@ def mark_drops(words: list[dict]) -> list[bool]:
     drop = [False] * n
     for i, w in enumerate(words):
         t = norm(w["w"])
-        if t in FILLERS:
+        if not t and not re.search(r"\w", w["w"]):
+            drop[i] = True
+        elif t in FILLERS:
             drop[i] = True
         elif t == "like":
             prev = norm(words[i - 1]["w"]) if i else ""
@@ -49,10 +51,10 @@ def mark_drops(words: list[dict]) -> list[bool]:
     i = 0
     toks = [norm(w["w"]) for w in words]
     while i < n:
-        for k in (3, 2, 1):
+        for k in (9, 8, 7, 6, 5, 4, 3, 2, 1):  # 4+ words = a retake ("we will select 10 top ... we will select ...")
             if i + 2 * k <= n and all(toks[i + j] and toks[i + j] == toks[i + k + j] for j in range(k)) \
                     and words[i + k - 1]["w"].rstrip()[-1:] not in ".?!" \
-                    and words[i + k]["s"] - words[i + k - 1]["e"] < 1.0:
+                    and words[i + k]["s"] - words[i + k - 1]["e"] < (4.0 if k >= 4 else 1.0):
                 if k == 1 and toks[i] in {"no", "very", "so", "really", "bye", "go", "ha", "yes"}:
                     continue  # deliberate repetition
                 for j in range(k):
@@ -63,7 +65,49 @@ def mark_drops(words: list[dict]) -> list[bool]:
     return drop
 
 
-def plan_cuts(words: list[dict], duration: float, template: str = "T1") -> dict:
+def tighten(words: list[dict], silences: list) -> list[dict]:
+    """Speech models stretch a word over the pause next to it, which hides the pause and freezes the caption.
+    Pull every word back onto the part where a voice is really heard."""
+    out = []
+    for w in words:
+        s, e = w["s"], w["e"]
+        parts, t = [], s
+        for a, b in silences:
+            if b <= s or a >= e:
+                continue
+            if a - t > 0.04:
+                parts.append((t, a))
+            t = max(t, b)
+        if e - t > 0.04:
+            parts.append((t, e))
+        if parts and (len(parts) > 1 or parts[0] != (s, e)):
+            s, e = max(parts, key=lambda p: p[1] - p[0])
+        out.append({**w, "s": round(s, 3), "e": round(e, 3)})
+    return out
+
+
+def carve(segs, silences, words):
+    """Remove voice-free stretches that are still inside a segment (never one that holds a clearly heard word)."""
+    for a, b in silences:
+        a, b = a + PAD, b - PAD
+        if b - a < 0.20 or any(w.get("p", 0) >= 0.5 and a < (w["s"] + w["e"]) / 2 < b for w in words):
+            continue
+        new = []
+        for s, e in segs:
+            if b <= s or a >= e:
+                new.append((s, e))
+                continue
+            if a - s > 0.12:
+                new.append((s, a))
+            if e - b > 0.12:
+                new.append((b, e))
+        segs = new or segs
+    return segs
+
+
+def plan_cuts(words: list[dict], duration: float, template: str = "T1", silences: list | None = None) -> dict:
+    silences = silences or []
+    words = tighten(words, silences)
     if not words:
         segs = [(0.0, snap(duration))]
         return {"segments": segs, "words": [], "dropped": [], "shots": _shots(segs, [], template),
@@ -93,6 +137,9 @@ def plan_cuts(words: list[dict], duration: float, template: str = "T1") -> dict:
             pad = PAD if gap > PAUSE_MAX else min(PAD, gap / 2 - 0.01)
             segs.append((start, w["e"] + pad))
             start = nxt["s"] - pad
+    tail_end = segs[-1][1]
+    segs = carve(segs, [x for x in silences if x[1] < kept[-1]["e"]], kept)
+    segs[-1] = (segs[-1][0], max(segs[-1][1], min(tail_end, duration)))
     # snap + merge
     snapped = []
     for a, b in segs:
@@ -144,7 +191,7 @@ def _shots(segs, out_words, template):
             pieces.append((cur, t))
             cur = t
         pieces.append((cur, s1))
-    shots = []
+    shots, cur_z, since = [], 1.0, 0.0
     for i, (a, b) in enumerate(pieces):
         z = 1.0
         if template.upper().startswith("T1"):
@@ -152,5 +199,12 @@ def _shots(segs, out_words, template):
             first = next((w for w in out_words if a - 0.05 <= w["s"] < b), None)
             if first and norm(first["w"]) in PUNCH:
                 z = 1.18
+        elif template.upper().startswith("T2"):
+            # soft punch-in that hides the jump cuts; held for at least 2 s so it never flickers
+            z = cur_z
+            if i and a - since >= 2.0:
+                z = 1.0 if cur_z > 1 else 1.1
+            if z != cur_z:
+                cur_z, since = z, a
         shots.append({"start": round(a, 4), "end": round(b, 4), "zoom": z})
     return shots

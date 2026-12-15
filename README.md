@@ -104,3 +104,11 @@ If Hugging Face is blocked: commit `models/faster-whisper-tiny/` (~75 MB) to the
 - Face detection is a Haar cascade: big sunglasses or side angles can miss the face (falls back to centre framing).
 - Script-alignment captions are approximate and only match if she reads the script close to word for word.
 - Keyword → emoji and punch-word lists are fixed lists in `graphics.py` (easy to extend).
+
+## v3 (voice, details, widgets)
+- `voice.py`: cleans the whole recording first (denoise, de-ess, EQ, level). Speech-to-text also hears the clean version.
+- `cut.py`: uses the voice detector, so pauses hidden inside a stretched word are cut and captions never freeze; retakes are removed.
+- `render.py`: gentle automatic light / colour / sharpness correction; soft punch-in on T2.
+- `graphics.py`: captions, hook and cards stay under the chin; captions split where they read naturally.
+- `widgets.py`: animated cards BEHIND the speaker, only when the speech calls for one. Off for one video: `"widgets": false`
+  in the job, or `--widgets off`. `result.json` lists what was shown and why.
