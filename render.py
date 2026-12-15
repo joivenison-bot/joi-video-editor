@@ -35,8 +35,8 @@ def analyse_look(workdir: Path, info: dict, log: Log) -> dict:
         grey = px[(sat < 0.16 * px.max(1) + 4) & (y > 60) & (y < 235)]
         if len(grey) > 0.04 * len(px):
             b, g, r = grey.mean(0)
-            look["r"] = round(float(np.clip(1 + (g / r - 1) * 0.5, 0.96, 1.05)), 3)
-            look["b"] = round(float(np.clip(1 + (g / b - 1) * 0.5, 0.96, 1.05)), 3)
+            look["r"] = round(float(np.clip(1 + (g / r - 1) * 0.3, 0.98, 1.03)), 3)
+            look["b"] = round(float(np.clip(1 + (g / b - 1) * 0.3, 0.98, 1.03)), 3)
         f = []
         if med < 0.22 or info["width"] < 700:
             f.append("hqdn3d=1.2:1.0:3:3")

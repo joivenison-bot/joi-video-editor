@@ -527,11 +527,13 @@ def make_scenes(src, info, plan_: dict, framing: dict, scenes: list[dict], face:
             tops.append(int(rows[0]) if len(rows) else 0); areas.append(float(m.mean()))
         head, area = float(np.percentile(tops, 20)), float(np.median(areas))
         chin = (face or {}).get("chin") or 1000
-        dy = float(np.clip(top + CARD_H - 62 - head, 0, max(0, min(400, 1390 - chin))))
+        dy = float(np.clip(top + CARD_H - 62 - head, 0, max(0, min(540, 1390 - chin))))
         visible = head + dy - top
         why = None
         if not 0.15 < area < 0.86:
             why = f"person not clearly found (area {area:.2f})"
+        elif float(np.median(tops)) < 8:
+            why = "head is cut off at the top of the picture"
         elif visible < CARD_H * 0.72:
             why = f"face too close to the camera ({visible:.0f} px free)"
         if why:
@@ -578,6 +580,8 @@ def make_scenes(src, info, plan_: dict, framing: dict, scenes: list[dict], face:
             d = int(round(dy * e))
             if d:
                 mm = np.zeros_like(m); mm[d:] = m[:-d]
+                r = min(40, d)                       # no hard edge where the old top of the picture is now
+                mm[d:d + r] *= np.clip((np.arange(r) - 10) / max(1, r - 10), 0, 1)[:, None] ** 2
                 pp = np.empty_like(ff); pp[d:] = ff[:-d]; pp[:d] = ff[:1]
             else:
                 mm, pp = m, ff
