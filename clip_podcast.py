@@ -11,6 +11,7 @@ Each reel goes through edit.py unchanged, so captions, hook box, cuts, voice and
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -159,9 +160,10 @@ def realign(heard: list[dict], want: list[dict], near: float = 0.8) -> tuple[lis
 
 
 def job_for(c: dict, k: int, ep: dict, prof: dict) -> dict:
+    """The card is public, and a Drive file id opens the whole episode: so only a one-way code of the id goes in."""
     R = prof["reels"]
-    return {"videoId": f"pod-{ep['id']}-{k:02d}", "source": "podcast", "episodeId": ep["id"],
-            "episodeName": ep.get("name", ""), "clipNo": k, "clipStart": c["start"], "clipEnd": c["end"],
+    code = hashlib.sha256(str(ep["id"]).encode()).hexdigest()[:16]
+    return {"videoId": f"pod-{code}-{k:02d}", "source": "podcast", "clipNo": k, "clipStart": c["start"], "clipEnd": c["end"],
             "scriptTitle": c["title"], "hookText": c["hookText"], "template": R["template"], "caption": c["caption"],
             "keyword": c["keyword"], "hashtags": [], "platforms": R["platforms"], "postMode": R["post_mode"]}
 

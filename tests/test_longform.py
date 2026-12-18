@@ -294,3 +294,13 @@ def test_upload_sends_the_whole_file_as_a_form(server, tmp_path, monkeypatch):
     (tmp_path / "big.srt").write_bytes(b"0" * 25_000_001)
     with pytest.raises(RuntimeError, match="25 MB"):
         lf.deliver([tmp_path / "big.srt"], "ep1")
+
+
+def test_public_card_never_contains_the_drive_file_id():
+    import clip_podcast as cp
+    c = {"start": 1.0, "end": 30.0, "title": "T", "hookText": "H", "caption": "C", "keyword": "BANK"}
+    ep = {"id": "1AbCdEfGhIjKlMnOpQrStUv", "name": "Episode 1.mp4"}
+    a, b = (cp.job_for(c, 1, ep, lf.load_profile("joi")) for _ in range(2))
+    assert ep["id"] not in str(a) and a["videoId"] == b["videoId"]            # same episode = same card on a rerun
+    assert a["videoId"] != cp.job_for(c, 1, {"id": "another_file_id"}, lf.load_profile("joi"))["videoId"]
+    assert a["source"] == "podcast" and a["postMode"] == "draft"
