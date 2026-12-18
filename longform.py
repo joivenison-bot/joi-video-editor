@@ -3,6 +3,7 @@
 
     python longform.py list --kind podcast                      # files in the GHL Media folder (JSON)
     python longform.py pull --url URL --bytes N --out ep/raw.mp4   # resumable download
+    python longform.py pull --drive ID --bytes N --out ep/raw.mp4  # same, file in the link-shared Google Drive folder
     python longform.py transcribe --in ep/raw.mp4 --out ep      # resumable: exit 3 = run the same command again
     python longform.py deliver --files a.mp4 b.jpg --name ID    # upload finished files to GHL Media (no post)
 
@@ -26,7 +27,8 @@ from common import ROOT, Log, ffmpeg, probe, write_json
 SR = 16000
 CHUNK = 240.0            # seconds of audio per transcript chunk
 AGAIN = 3
-DOWNLOAD_HOSTS = {"files.leadconnectorhq.com"}
+DRIVE_HOST = "drive.usercontent.google.com"
+DOWNLOAD_HOSTS = {"files.leadconnectorhq.com", DRIVE_HOST}
 VIDEO_EXT = (".mp4", ".mov", ".m4v", ".webm", ".mkv")
 MAX_IN_BYTES, MAX_IN_S = 4_500_000_000, 3 * 3600
 
@@ -83,12 +85,18 @@ def find_files(profile: dict, kind: str, get=_ghl) -> list[dict]:
     return out
 
 
+def drive_url(file_id: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,100}", file_id or ""):
+        raise UserError("This is not a Google Drive file.")
+    return f"https://{DRIVE_HOST}/download?id={file_id}&export=download&confirm=t"
+
+
 def pull(url: str, dst: Path, size: int | None, budget: float, log: Log) -> bool:
     """Resumable download. True = complete."""
     import requests
     u = urlsplit(url)
     if u.scheme != "https" or u.hostname not in DOWNLOAD_HOSTS:
-        raise UserError("This file link is not from HighLevel Media, so it was not opened.")
+        raise UserError("This file link is not from Google Drive or HighLevel Media, so it was not opened.")
     if size and size > MAX_IN_BYTES:
         raise UserError("The file is bigger than 4.5 GB. Export a 1080p version and upload that.")
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -102,6 +110,10 @@ def pull(url: str, dst: Path, size: int | None, budget: float, log: Log) -> bool
     if not (size and have == size):
         with requests.get(url, headers={"Range": f"bytes={have}-"} if have else {}, stream=True, timeout=60,
                           allow_redirects=False) as r:
+            if u.hostname == DRIVE_HOST and (r.status_code in (302, 303, 401, 403, 404)
+                                             or "text/html" in r.headers.get("Content-Type", "")):
+                raise UserError("Google Drive did not give the video. Check that it is in the folder "
+                                "Joi Podcast Uploads and that the folder is shared as Anyone with the link.")
             if r.status_code not in (200, 206):
                 raise RuntimeError(f"download: HTTP {r.status_code}")
             if r.status_code == 200:
@@ -301,6 +313,7 @@ def main(argv=None) -> int:
     ap.add_argument("--profile", default="joi")
     ap.add_argument("--kind", choices=["podcast", "youtube"])
     ap.add_argument("--url")
+    ap.add_argument("--drive", help="Google Drive file id")
     ap.add_argument("--bytes", type=int)
     ap.add_argument("--in", dest="src")
     ap.add_argument("--out")
@@ -316,7 +329,7 @@ def main(argv=None) -> int:
             print(json.dumps([f for k in ([a.kind] if a.kind else prof["folders"]) for f in find_files(prof, k)], indent=1))
             return 0
         if a.cmd == "pull":
-            return 0 if pull(a.url, Path(a.out), a.bytes, a.budget, log) else AGAIN
+            return 0 if pull(drive_url(a.drive) if a.drive else a.url, Path(a.out), a.bytes, a.budget, log) else AGAIN
         if a.cmd == "deliver":
             print(json.dumps(deliver([Path(f) for f in a.files], a.name), indent=1))
             return 0

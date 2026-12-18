@@ -95,7 +95,23 @@ def test_second_listen_improves_words_but_never_loses_one():
     assert all(x["s"] < y["s"] and x["e"] <= y["s"] for x, y in zip(got, got[1:]))
 
 
-def test_download_only_from_highlevel(tmp_path):
+def test_drive_ids_are_checked_and_a_web_page_is_not_a_video(tmp_path, monkeypatch):
+    import requests
+    for bad in ("", "abc", "../../x12345678", "abc&id=zzzzzzzzzz", "https://evil.com/aaaaaaa"):
+        with pytest.raises(lf.UserError):
+            lf.drive_url(bad)
+    assert lf.drive_url("1AbC_def-12345").startswith("https://drive.usercontent.google.com/download?id=1AbC_def-12345&")
+
+    class Page:
+        status_code, headers = 200, {"Content-Type": "text/html; charset=utf-8"}
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *a: None
+    monkeypatch.setattr(requests, "get", lambda u, **k: Page())
+    with pytest.raises(lf.UserError, match="Anyone with the link"):
+        lf.pull(lf.drive_url("1AbC_def-12345"), tmp_path / "x.mp4", 10, 5, lf.Log())
+
+
+def test_download_only_from_known_hosts(tmp_path):
     for u in ("http://files.leadconnectorhq.com/x.mp4", "https://evil.com/x.mp4", "https://files.leadconnectorhq.com.evil.com/x",
               "https://files.leadconnectorhq.com@evil.com/x", "file:///etc/passwd"):
         with pytest.raises(lf.UserError):
