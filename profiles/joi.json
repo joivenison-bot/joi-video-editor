@@ -1,0 +1,16 @@
+{
+  "name": "joi",
+  "location": "60bE92irzl7OdsOALlIJ",
+  "folders": {"podcast": ["Long videos", "Podcast"], "youtube": ["Long videos", "YouTube"]},
+  "language": "en",
+  "vocab": "Joi Hunt, attorney. LLC, EIN, bankable, business funding, business credit, See You At The Bank, SYATB.",
+  "fix_words": {"\\bllc'?s?\\b": "LLC", "\\bein\\b": "EIN", "\\bsyatb\\b": "SYATB", "\\bjoy hunt\\b": "Joi Hunt",
+                "\\bsee you at the bank\\b": "See You At The Bank"},
+  "reels": {"count": 5, "max": 15, "min_s": 20, "max_s": 60, "template": "T2a", "platforms": ["instagram"],
+            "post_mode": "draft", "keywords": ["BANK"], "hook_words": 9},
+  "youtube": {"max_pause": 1.0, "keep_pause": 0.5, "max_bytes": 470000000,
+              "intro_file": "", "outro_file": "", "intro_s": 3.0, "outro_s": 4.0,
+              "intro_line": "See You At The Bank", "outro_line": "See You At The Bank", "outro_small": "Subscribe for more"},
+  "colors": {"bg_top": "#194D33", "bg_bottom": "#143D2A", "accent": "#C6983A", "text": "#FFFFFF"},
+  "fonts": {"title": "Montserrat-Black.ttf", "small": "Montserrat-SemiBold.ttf"}
+}
